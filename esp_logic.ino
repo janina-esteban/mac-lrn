@@ -1,24 +1,23 @@
 /*
- * EDGE IMPULSE DATA COLLECTOR
+ * EDGE IMPULSE DATA COLLECTOR (WiFi Multi Version)
  * sensors: MQ-5 (pin 34), MQ-135 (pin 35)
  */
 
 #include <WiFi.h>
+#include <WiFiMulti.h>
 #include <HTTPClient.h>
 
-// WiFi credentials
-const char* ssid = "Animo Connect";
-const char* password = "";
+// create multiwifi
+WiFiMulti wifiMulti;
 
-// Google Apps Script URL
+// this the script link
 const char* googleScriptURL = "https://script.google.com/macros/s/AKfycbxrhZdV-0q_8gw9kaSsxiTp0YiyHuCw_1sMxkk4-xWF0SyjI-IX7AyaxEmG3z3kbcbNJQ/exec";
 
-// Pins
 #define MQ5_PIN 34
 #define MQ135_PIN 35
 #define LED_PIN 2
 
-// Categories
+// categories
 enum AirQualityCategory {
   HEALTHY = 0,
   ACCEPTABLE = 1,
@@ -29,9 +28,9 @@ enum AirQualityCategory {
 
 // Timing
 unsigned long lastSendTime = 0;
-const long sendInterval = 30000; // Send every 30 seconds
+const long sendInterval = 15000; // 15 seconds delay for google sheets
 
-// For moving average
+// for averages that are moving
 const int NUM_READINGS = 10;
 int mq5Readings[NUM_READINGS];
 int mq135Readings[NUM_READINGS];
@@ -43,16 +42,23 @@ void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
   
-  // Initialize arrays for moving average
+  // initialize arrays to moving averages
   for (int i = 0; i < NUM_READINGS; i++) {
     mq5Readings[i] = 0;
     mq135Readings[i] = 0;
   }
   
-  // WiFi connection
+  // --- WIFI CONFIGURATION ---
+  // changed wifi to hotspot for now 
+  wifiMulti.addAP("janina", "janinaangela");
+  
+  // this the template for adding wifi
+  // wifiMulti.addAP("Home_Wifi_Name", "Home_Password");
+
+  Serial.println("Initializing WiFi...");
   connectToWiFi();
   
-  // Sensor warm-up
+  // sensor warm-up
   Serial.println("Warming up sensors (30 seconds)...");
   for(int i = 0; i < 30; i++) {
     digitalWrite(LED_PIN, !digitalRead(LED_PIN));
@@ -66,81 +72,73 @@ void setup() {
 void loop() {
   unsigned long currentTime = millis();
   
-  // Read sensors
   int mq5 = analogRead(MQ5_PIN);
   int mq135 = analogRead(MQ135_PIN);
   
-  // Update moving average
+  // update the average
   updateMovingAverage(mq5, mq135);
   
-  // Get averaged values
+  // get the averaged values
   int avgMQ5 = mq5Total / NUM_READINGS;
   int avgMQ135 = mq135Total / NUM_READINGS;
   
-  // Calculate average of both sensors
+  // get average of the sensors
   int sensorAverage = (avgMQ5 + avgMQ135) / 2;
   
-  // Determine air quality category
+  // determine the category
   AirQualityCategory category = getAirQualityCategory(sensorAverage);
   
-  // Control LED based on category
+  // control led based on category
   controlLED(category, currentTime);
   
-  // Print to Serial (for Edge Impulse and debugging)
-  Serial.print("MQ5: ");
-  Serial.print(mq5);
-  Serial.print(" | MQ135: ");
-  Serial.print(mq135);
-  Serial.print(" | Avg: ");
-  Serial.print(sensorAverage);
-  Serial.print(" | Category: ");
-  Serial.println(getCategoryName(category));
+  // format: "mq5_val, mq135_val, avg_val"
+  Serial.print(avgMQ5);
+  Serial.print(",");
+  Serial.print(avgMQ135);
+  Serial.print(",");
+  Serial.println(sensorAverage);
   
-  // Send to Google Sheets every 30 seconds
+  // you can uncomment these lines to read them easier
+  /*
+  Serial.print("MQ5: "); Serial.print(mq5);
+  Serial.print(" | MQ135: "); Serial.print(mq135);
+  Serial.print(" | Avg: "); Serial.println(sensorAverage);
+  */
+  
+  // send to google sheets every 15 seconds
   if (currentTime - lastSendTime >= sendInterval) {
     sendToGoogleSheets(avgMQ5, avgMQ135, sensorAverage, category);
     lastSendTime = currentTime;
   }
   
-  // Check WiFi every minute
-  if (currentTime % 60000 < 100) {
-    if (WiFi.status() != WL_CONNECTED) {
-      connectToWiFi();
-    }
+  // check wifi connection
+  if (wifiMulti.run() != WL_CONNECTED) {
+      Serial.println("WiFi signal lost, searching for hotspot...");
+      delay(1000);
   }
   
-  delay(1000); // Read every second
+  delay(100); //  10Hz (approx) - for data collection
 }
 
 void updateMovingAverage(int mq5, int mq135) {
-  // Subtract the last reading
   mq5Total = mq5Total - mq5Readings[readIndex];
   mq135Total = mq135Total - mq135Readings[readIndex];
   
-  // Add new readings
   mq5Readings[readIndex] = mq5;
   mq135Readings[readIndex] = mq135;
   
-  // Add to total
   mq5Total = mq5Total + mq5;
   mq135Total = mq135Total + mq135;
   
-  // Advance to next position
   readIndex = (readIndex + 1) % NUM_READINGS;
 }
 
 AirQualityCategory getAirQualityCategory(int averageValue) {
-  if (averageValue <= 500) {
-    return HEALTHY;
-  } else if (averageValue <= 800) {
-    return ACCEPTABLE;
-  } else if (averageValue <= 1000) {
-    return UNHEALTHY;
-  } else if (averageValue <= 1500) {
-    return ALARMING;
-  } else {
-    return HAZARDOUS;
-  }
+  if (averageValue <= 500) return HEALTHY;
+  else if (averageValue <= 800) return ACCEPTABLE;
+  else if (averageValue <= 1000) return UNHEALTHY;
+  else if (averageValue <= 1500) return ALARMING;
+  else return HAZARDOUS;
 }
 
 String getCategoryName(AirQualityCategory category) {
@@ -159,76 +157,64 @@ void controlLED(AirQualityCategory category, unsigned long currentTime) {
   static bool ledState = false;
   
   switch(category) {
-    case HEALTHY:
-      digitalWrite(LED_PIN, LOW); // LED off
-      break;
-      
+    case HEALTHY: digitalWrite(LED_PIN, LOW); break;
     case ACCEPTABLE:
-      // Slow blink (1 second interval)
       if (currentTime - lastBlinkTime >= 1000) {
         ledState = !ledState;
         digitalWrite(LED_PIN, ledState ? HIGH : LOW);
         lastBlinkTime = currentTime;
       }
       break;
-      
     case UNHEALTHY:
-      // Medium blink (500ms interval)
       if (currentTime - lastBlinkTime >= 500) {
         ledState = !ledState;
         digitalWrite(LED_PIN, ledState ? HIGH : LOW);
         lastBlinkTime = currentTime;
       }
       break;
-      
     case ALARMING:
-      // Fast blink (250ms interval)
       if (currentTime - lastBlinkTime >= 250) {
         ledState = !ledState;
         digitalWrite(LED_PIN, ledState ? HIGH : LOW);
         lastBlinkTime = currentTime;
       }
       break;
-      
-    case HAZARDOUS:
-      // Solid on
-      digitalWrite(LED_PIN, HIGH);
-      break;
+    case HAZARDOUS: digitalWrite(LED_PIN, HIGH); break;
   }
 }
 
 void connectToWiFi() {
-  Serial.print("Connecting to WiFi");
-  WiFi.begin(ssid, password);
+  Serial.println("Connecting to WiFi Multi-AP...");
   
+  // loop until connected
+  // wifiMulti.run() automatically checks the saved list and connects to the best one
   int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+  while (wifiMulti.run() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
-    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN)); // Blink while searching
     attempts++;
+    if(attempts > 20) {
+        Serial.println("\nStill searching... Ensure INTERNET is ON.");
+        attempts = 0; // reset counter to keep trying
+    }
   }
   
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\nConnected! IP: " + WiFi.localIP().toString());
-    digitalWrite(LED_PIN, HIGH);
-    delay(1000);
-    digitalWrite(LED_PIN, LOW);
-  } else {
-    Serial.println("\nFailed to connect!");
-    digitalWrite(LED_PIN, LOW);
-  }
+  Serial.println("\nConnected!");
+  Serial.print("SSID: ");
+  Serial.println(WiFi.SSID());
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+  digitalWrite(LED_PIN, LOW);
 }
 
 void sendToGoogleSheets(int mq5, int mq135, int average, AirQualityCategory category) {
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi not connected!");
+    Serial.println("WiFi not connected! Skipping upload.");
     return;
   }
   
   HTTPClient http;
-  
-  // Create URL with parameters
   String url = String(googleScriptURL) + 
                "?mq5=" + String(mq5) + 
                "&mq135=" + String(mq135) +
@@ -239,18 +225,14 @@ void sendToGoogleSheets(int mq5, int mq135, int average, AirQualityCategory cate
   http.begin(url);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   
-  Serial.println("Sending to Google Sheets...");
-  digitalWrite(LED_PIN, HIGH);
+  // this line purely for debugging
+  // Serial.println("Sending to Google Sheets..."); 
   
   int httpCode = http.GET();
   
-  if (httpCode > 0) {
-    String response = http.getString();
-    Serial.println("Response: " + response);
-  } else {
-    Serial.println("Error sending data: " + String(httpCode));
+  if (httpCode <= 0) {
+    // Serial.println("Error sending data: " + String(httpCode));
   }
   
   http.end();
-  digitalWrite(LED_PIN, LOW);
 }
